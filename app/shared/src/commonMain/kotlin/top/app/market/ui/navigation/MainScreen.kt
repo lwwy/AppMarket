@@ -196,9 +196,11 @@ fun MainPage(
         mainPagerState.syncPage()
     }
 
-    // Update checking (and its permission dance) only applies where app management is supported.
-    LaunchedEffect(Unit) {
-        if (appManagementSupported && !notificationPermissionRequested) {
+    // Update checking (and its permission dance) only applies where app management is supported,
+    // and only when the user has enabled automatic update checking in settings (off by default).
+    val autoCheckUpdates by updatesViewModel.autoCheckUpdates.collectAsStateWithLifecycle()
+    LaunchedEffect(autoCheckUpdates) {
+        if (autoCheckUpdates && appManagementSupported && !notificationPermissionRequested) {
             notificationPermissionRequested = true
             val launched = uiPlatform.requestPostNotificationsPermission {
                 startInitialCheckAfterAppListPermission()
@@ -211,6 +213,7 @@ fun MainPage(
 
     val openDetail: (MarketAppInfo) -> Unit = { app ->
         // 搜索页可能给出 vivo 条目，详情要打对应源的接口
+        AppDetailPlaceholderCache.remember(app) // 预存占位，详情页首帧秒出
         navigator.push(Route.AppDetail(app.appId, app.packageName, app.displayName, source = app.source))
     }
 
@@ -219,15 +222,17 @@ fun MainPage(
             modifier = pagerModifier,
             state = mainPagerState.pagerState,
             overscrollEffect = null,
+            // 切页动画（animateToPage）进行期间禁用用户手势：否则切到新页后立刻点击列表项时，
+            // 第一次 tap 会被 Pager 当成「停止滚动」手势消费，表现为首次点击无反应、要点第二次。
+            // programmatic 的 animateScrollToPage 不受此开关影响，动画照常运行；动画结束即恢复。
+            userScrollEnabled = !mainPagerState.isNavigating,
             verticalAlignment = Alignment.Top,
             key = { tabs.getOrNull(it) ?: it },
         ) { page ->
             when (tabs.getOrElse(page) { MainTab.Settings }) {
                 MainTab.Today -> TodayTab(
                     viewModel = todayViewModel,
-                    updatesViewModel = updatesViewModel.takeIf { appManagementSupported },
                     bottomPadding = bottomPadding,
-                    onClickViewUpdates = { tabs.indexOf(MainTab.Updates).takeIf { it >= 0 }?.let(mainPagerState::animateToPage) },
                     onClickArticle = { article ->
                         navigator.push(Route.TodayArticle(article.rId))
                     },
@@ -426,8 +431,11 @@ fun MainPage(
 
 private fun HomePage.toTab(): MainTab = when (this) {
     HomePage.TODAY -> MainTab.Today
+    HomePage.GAMES -> MainTab.Games
+    HomePage.APPS -> MainTab.Apps
     HomePage.UPDATES -> MainTab.Updates
     HomePage.SEARCH -> MainTab.Search
+    HomePage.SETTINGS -> MainTab.Settings
 }
 
 private val MainTab.icon
@@ -503,6 +511,15 @@ class MainPagerState(
         pagerState.scrollToPage(index)
     }
 
+    /** 非挂起包装：供返回键等回调直接调用。 */
+    fun jumpToPageNow(targetIndex: Int) {
+        navJob?.cancel()
+        isNavigating = false
+        val index = targetIndex.coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
+        selectedPage = index
+        coroutineScope.launch { pagerState.scrollToPage(index) }
+    }
+
     /** Sync [selectedPage] to the pager after a manual swipe (when not animating a tab tap). */
     fun syncPage() {
         if (!isNavigating && selectedPage != pagerState.currentPage) selectedPage =
@@ -543,7 +560,7 @@ private fun MainScreenBackHandler(
         onBackCompleted = {
             // 返回是「快速逃离」：跨多页时位移大、动画长，直接切页更跟手；仅相邻页保留短动画。
             if (abs(mainState.selectedPage - homeIndex) > 1) {
-                mainState.jumpToPage(homeIndex)
+                mainState.jumpToPageNow(homeIndex)
             } else {
                 mainState.animateToPage(homeIndex)
             }

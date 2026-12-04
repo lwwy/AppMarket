@@ -59,12 +59,14 @@ import top.app.market.resources.retry
 import top.app.market.resources.update
 import top.app.market.ui.component.AppRow
 import top.app.market.ui.component.LoadingBox
+import top.app.market.ui.navigation.AppDetailPrefetchCache
 import top.app.market.ui.component.MainTabScaffold
 import top.app.market.ui.component.PageVerticalPadding
 import top.app.market.ui.model.AppActionKind
 import top.app.market.ui.util.installActionText
 import top.app.market.viewmodel.CategoryViewModel
 import top.app.market.viewmodel.of
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -222,6 +224,12 @@ fun CategoryTab(
                         items(state.items, key = { it.app.packageName }) { item ->
                             val app = item.app
                             val packageName = app.packageName
+                            // 进入可视区并停留后才预取详情（含截图）：快速划过时 LaunchedEffect
+                            // 随 item 销毁而取消，delay 不完成，不会为划过的应用发请求。
+                            LaunchedEffect(packageName) {
+                                delay(AppDetailPrefetchCache.VISIBLE_SETTLE_DELAY_MS)
+                                viewModel.prefetchVisible(app)
+                            }
                             val downloadState by remember(packageName) {
                                 derivedStateOf { downloadStates.value[packageName] }
                             }

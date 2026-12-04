@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,23 +58,20 @@ import top.app.market.domain.model.today.TodayFeaturedItem
 import top.app.market.resources.Res
 import top.app.market.resources.golden_award
 import top.app.market.resources.nav_today
-import top.app.market.resources.num_updates_pending
 import top.app.market.resources.view
 import top.app.market.ui.component.AppAsyncImage
-import top.app.market.ui.component.AppButton
 import top.app.market.ui.component.AppIcon
-import top.app.market.ui.component.HidingMainTabScaffold
 import top.app.market.ui.component.LoadingBox
+import top.app.market.ui.component.MainTabScaffold
 import top.app.market.ui.component.PageVerticalPadding
-import top.app.market.ui.theme.LocalEnableFloatingBottomBar
+import top.app.market.ui.navigation.AppDetailPrefetchCache
 import top.app.market.ui.util.appDisplayName
 import top.app.market.ui.util.todayAwardLabel
 import top.app.market.ui.util.todayAppSummary
 import top.app.market.viewmodel.TodayViewModel
-import top.app.market.viewmodel.UpdatesViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.stringResource
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -93,23 +89,10 @@ fun TodayTab(
     viewModel: TodayViewModel,
     bottomPadding: Dp,
     onClickArticle: (TodayArticle) -> Unit,
-    updatesViewModel: UpdatesViewModel? = null,
-    onClickViewUpdates: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val updateState = updatesViewModel?.uiState?.collectAsStateWithLifecycle()?.value
     val listState = rememberLazyGridState()
     val currentState by rememberUpdatedState(state)
-    val pendingUpdates =
-        if (updateState != null && !updateState.loading) updateState.updates else emptyList()
-    val showUpdatesCard = pendingUpdates.isNotEmpty()
-    val enableFloatingBottomBar = LocalEnableFloatingBottomBar.current
-
-    LaunchedEffect(showUpdatesCard) {
-        if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
-            listState.requestScrollToItem(0)
-        }
-    }
 
     LaunchedEffect(listState, viewModel) {
         snapshotFlow {
@@ -128,13 +111,8 @@ fun TodayTab(
             .collect { shouldLoadMore -> if (shouldLoadMore) viewModel.loadMore() }
     }
 
-    HidingMainTabScaffold(
+    MainTabScaffold(
         title = stringResource(Res.string.nav_today),
-        bottomTransitionHeight = if (enableFloatingBottomBar) {
-            bottomPadding + PageVerticalPadding
-        } else {
-            0.dp
-        },
     ) { topPadding, backdropModifier, scrollBehavior ->
         val initialLoading = state.feedLoading && state.feed.items.isEmpty()
         Crossfade(
@@ -170,20 +148,13 @@ fun TodayTab(
                 ),
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                if (showUpdatesCard) {
-                    item(
-                        key = "updates",
-                        span = { GridItemSpan(maxLineSpan) },
-                    ) {
-                        // 去掉每次组合都重播的入场动画，避免返回今日页时多余的一场动画抢帧。
-                        PendingUpdatesCard(
-                            updates = pendingUpdates,
-                            onClick = onClickViewUpdates,
-                            modifier = Modifier.padding(bottom = 20.dp),
-                        )
-                    }
-                }
                 items(state.feed.items, key = { "feed-${it.rId.ifBlank { it.articleLink }}" }) { item ->
+                    // 今日页卡片中的应用进入可视区并停留后预取详情（含截图）。
+                    // 一张卡片可能带多个 app，取主 app（article.app 或单个 apps）预取即可。
+                    LaunchedEffect(item.rId.ifBlank { item.articleLink }) {
+                        delay(AppDetailPrefetchCache.VISIBLE_SETTLE_DELAY_MS)
+                        (item.app ?: item.apps.singleOrNull())?.let { viewModel.prefetchVisible(it) }
+                    }
                     FeaturedArticleCard(
                         item = item,
                         fullCoverOverlay = state.source.capabilities.todayFullCoverOverlay,
@@ -244,98 +215,6 @@ private fun openArticle(item: TodayFeaturedItem, onClickArticle: (TodayArticle) 
             showCoverText = item.showCoverText,
         ),
     )
-}
-
-@Composable
-private fun PendingUpdatesCard(
-    updates: List<MarketAppInfo>,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val firstRow = remember(updates) { updates.filterIndexed { index, _ -> index % 2 == 0 } }
-    val secondRow = remember(updates) { updates.filterIndexed { index, _ -> index % 2 == 1 } }
-
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val rowCapacity = ((maxWidth - 8.dp) / 80.dp).toInt().coerceAtLeast(1)
-        val fitsOneRow = updates.size <= rowCapacity
-        val singleRowLayout = updates.size <= rowCapacity * 2
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = PaperCardRadius,
-            insideMargin = PaddingValues(0.dp),
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = 8.dp)
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(Res.string.num_updates_pending, updates.size),
-                        color = MiuixTheme.colorScheme.onSurfaceContainer,
-                        style = MiuixTheme.textStyles.title3.copy(lineHeight = 24.sp),
-                    )
-                    AppButton(
-                        text = stringResource(Res.string.view),
-                        onClick = onClick,
-                        cornerRadius = 100.dp,
-                        minHeight = 34.dp,
-                        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                    )
-                }
-                Spacer(Modifier.height(1.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                ) {
-                    when {
-                        fitsOneRow -> StaticIconRow(updates)
-                        singleRowLayout -> ScrollingIconRow(updates, moveLeft = true)
-                        else -> Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                            ScrollingIconRow(firstRow, moveLeft = true)
-                            ScrollingIconRow(secondRow, moveLeft = false)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StaticIconRow(
-    apps: List<MarketAppInfo>,
-    modifier: Modifier = Modifier,
-    iconSize: Dp = 64.dp,
-    itemWidth: Dp = 80.dp,
-    rowHeight: Dp = 64.dp,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(rowHeight)
-            .padding(start = 16.dp - (itemWidth - iconSize) / 2),
-        horizontalArrangement = Arrangement.Start,
-    ) {
-        apps.forEach { app ->
-            Box(
-                modifier = Modifier.size(width = itemWidth, height = rowHeight),
-                contentAlignment = Alignment.Center,
-            ) {
-                AppIcon(
-                    url = app.icon,
-                    contentDescription = appDisplayName(app.displayName, app.source),
-                    size = iconSize,
-                )
-            }
-        }
-    }
 }
 
 @Composable

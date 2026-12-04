@@ -42,11 +42,13 @@ internal class UpdatePreferencesRepositoryImpl(
     private val ignoreMutex = Mutex()
     private val _showSystemUpdates = MutableStateFlow(true)
     override val showSystemUpdates: StateFlow<Boolean> = _showSystemUpdates.asStateFlow()
-    private val _removeSearchAds = MutableStateFlow(false)
+    private val _autoCheckUpdates = MutableStateFlow(UpdatePreferenceKeys.AutoCheckUpdates.default)
+    override val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
+    private val _removeSearchAds = MutableStateFlow(UpdatePreferenceKeys.RemoveSearchAds.default)
     override val removeSearchAds: StateFlow<Boolean> = _removeSearchAds.asStateFlow()
-    private val _filterQuickGames = MutableStateFlow(false)
+    private val _filterQuickGames = MutableStateFlow(UpdatePreferenceKeys.FilterQuickGames.default)
     override val filterQuickGames: StateFlow<Boolean> = _filterQuickGames.asStateFlow()
-    private val _filterReservationApps = MutableStateFlow(false)
+    private val _filterReservationApps = MutableStateFlow(UpdatePreferenceKeys.FilterReservationApps.default)
     override val filterReservationApps: StateFlow<Boolean> = _filterReservationApps.asStateFlow()
     private val _showAppComments = MutableStateFlow(false)
     override val showAppComments: StateFlow<Boolean> = _showAppComments.asStateFlow()
@@ -56,7 +58,7 @@ internal class UpdatePreferencesRepositoryImpl(
     override val showPromotions: StateFlow<Boolean> = _showPromotions.asStateFlow()
     private val _detectClipboardLinks = MutableStateFlow(UpdatePreferenceKeys.DetectClipboardLinks.default)
     override val detectClipboardLinks: StateFlow<Boolean> = _detectClipboardLinks.asStateFlow()
-    private val _stripAppNameSubtitle = MutableStateFlow(false)
+    private val _stripAppNameSubtitle = MutableStateFlow(UpdatePreferenceKeys.StripAppNameSubtitle.default)
     override val stripAppNameSubtitle: StateFlow<Boolean> = _stripAppNameSubtitle.asStateFlow()
 
     private val _homePage = MutableStateFlow(HomePage.TODAY)
@@ -80,6 +82,7 @@ internal class UpdatePreferencesRepositoryImpl(
         // observe 的首个发射即当前值，无需再串行读一遍
         val arrivals = listOf(
             observe("showSystemUpdates", preferences.observe(UpdatePreferenceKeys.ShowSystemUpdates)) { _showSystemUpdates.value = it },
+            observe("autoCheckUpdates", preferences.observe(UpdatePreferenceKeys.AutoCheckUpdates)) { _autoCheckUpdates.value = it },
             observe("removeSearchAds", preferences.observe(UpdatePreferenceKeys.RemoveSearchAds)) { _removeSearchAds.value = it },
             observe("filterQuickGames", preferences.observe(UpdatePreferenceKeys.FilterQuickGames)) { _filterQuickGames.value = it },
             observe(
@@ -143,6 +146,9 @@ internal class UpdatePreferencesRepositoryImpl(
 
     override suspend fun setShowSystemUpdates(value: Boolean) =
         preferences.put(UpdatePreferenceKeys.ShowSystemUpdates, value)
+
+    override suspend fun setAutoCheckUpdates(value: Boolean) =
+        preferences.put(UpdatePreferenceKeys.AutoCheckUpdates, value)
 
     override suspend fun setRemoveSearchAds(value: Boolean) =
         preferences.put(UpdatePreferenceKeys.RemoveSearchAds, value)

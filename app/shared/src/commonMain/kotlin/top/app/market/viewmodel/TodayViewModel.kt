@@ -3,11 +3,13 @@
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import top.app.market.domain.model.market.AppSource
+import top.app.market.domain.model.market.MarketAppInfo
 import top.app.market.domain.model.today.TodayArticle
 import top.app.market.domain.model.today.TodayFeaturedItem
 import top.app.market.domain.model.today.TodayFeedPage
 import top.app.market.domain.repository.MarketSourceRepository
 import top.app.market.domain.repository.UpdatePreferencesRepository
+import top.app.market.ui.navigation.AppDetailPrefetchCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -68,6 +70,14 @@ class TodayViewModel(
         viewModelScope.launch {
             loadFeedPage(source, generation, replace = false)
         }
+    }
+
+    /**
+     * 今日页卡片中的应用进入可视区并停留后调用：后台预取详情（含截图）到进程内缓存。
+     * 去重在缓存层完成，失败静默，不阻塞列表。
+     */
+    fun prefetchVisible(app: MarketAppInfo) {
+        viewModelScope.launch { AppDetailPrefetchCache.prefetchOne(sources, app) }
     }
 
     fun retryFeed() {

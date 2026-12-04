@@ -18,6 +18,7 @@ import top.app.market.platform.UiPlatform
 import top.app.market.ui.model.AppActionKind
 import top.app.market.ui.model.SearchResultItem
 import top.app.market.ui.model.resolveActionKind
+import top.app.market.ui.navigation.AppDetailPrefetchCache
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -149,6 +150,14 @@ class SearchViewModel(
 
     fun selectHistory(keyword: String?) = _uiState.update { it.copy(selectedHistory = keyword) }
 
+    /**
+     * 列表项进入可视区并停留后调用：后台预取该应用的详情（含截图）到进程内缓存。
+     * 去重在缓存层完成，失败静默，不阻塞列表。此处 sources 无局部遮蔽，直接引用成员。
+     */
+    fun prefetchVisible(app: MarketAppInfo) {
+        viewModelScope.launch { AppDetailPrefetchCache.prefetchOne(this@SearchViewModel.sources, app) }
+    }
+
     fun searchWith(keyword: String) {
         _uiState.update { it.copy(keyword = keyword) }
         runSearch()
@@ -196,6 +205,11 @@ class SearchViewModel(
                 return@launch
             }
             val items = toItems(mergeApps(emptyList(), orderedApps(fetched)), emptyList())
+            // 方案二：搜索结果落地后后台预取首屏详情（含截图），点开即首帧带图；独立协程不阻塞搜索。
+            if (items.isNotEmpty()) {
+                val toPrefetch = items.map { it.app }
+                viewModelScope.launch { AppDetailPrefetchCache.prefetch(this@SearchViewModel.sources, toPrefetch) }
+            }
             _uiState.update {
                 it.copy(
                     loading = false,

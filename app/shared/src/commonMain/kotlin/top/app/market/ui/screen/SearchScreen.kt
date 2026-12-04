@@ -74,10 +74,12 @@ import top.app.market.ui.component.PageVerticalPadding
 import top.app.market.ui.component.blur.BlurredBar
 import top.app.market.ui.component.blur.rememberBlurBackdrop
 import top.app.market.ui.model.AppActionKind
+import top.app.market.ui.navigation.AppDetailPrefetchCache
 import top.app.market.ui.util.installActionText
 import top.app.market.ui.util.rememberIsWideScreen
 import top.app.market.viewmodel.SearchUiState
 import top.app.market.viewmodel.SearchViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.stringResource
 import top.yukonga.miuix.kmp.basic.Icon
@@ -400,6 +402,11 @@ private fun SearchResultsList(
         items(state.results, key = { it.app.packageName }) { item ->
             val app = item.app
             val packageName = app.packageName
+            // 进入可视区并停留后才预取详情（含截图）：快速划过不预取。
+            LaunchedEffect(packageName) {
+                delay(AppDetailPrefetchCache.VISIBLE_SETTLE_DELAY_MS)
+                viewModel.prefetchVisible(app)
+            }
             val downloadState by remember(packageName) {
                 derivedStateOf { downloadStates.value[packageName] }
             }

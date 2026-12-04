@@ -21,6 +21,7 @@ import top.app.market.platform.UiPlatform
 import top.app.market.ui.model.AppActionKind
 import top.app.market.ui.model.SearchResultItem
 import top.app.market.ui.model.resolveActionKind
+import top.app.market.ui.navigation.AppDetailPrefetchCache
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -183,6 +184,14 @@ class CategoryViewModel(
         load(key, replace = true)
     }
 
+    /**
+     * 列表项进入可视区并停留后调用：后台预取该应用的详情（含截图）到进程内缓存。
+     * 去重在缓存层完成（已缓存/预取中跳过），失败静默，不阻塞列表。
+     */
+    fun prefetchVisible(app: MarketAppInfo) {
+        viewModelScope.launch { AppDetailPrefetchCache.prefetchOne(sources, app) }
+    }
+
     /** 失败重试与下拉刷新共用：重载第一页，成功前保留现有列表。 */
     fun refresh(category: AppCategory) {
         if (needsOptions(category)) loadOptions(category) else load(keyOf(category), replace = true)
@@ -230,6 +239,12 @@ class CategoryViewModel(
             val existing = if (replace) emptyList() else sections.value[key]?.items.orEmpty()
             val known = existing.mapTo(HashSet()) { it.app.packageName }
             val incoming = resolveItems(fetched.items.filter { known.add(it.packageName) })
+            // 方案二：列表数据落地后，后台串行预取首屏详情（含截图），
+            // 用户点开详情时即可首帧带图直出；独立协程执行，不阻塞列表加载/翻页。
+            if (incoming.isNotEmpty() && gen == generation) {
+                val toPrefetch = incoming.map { it.app }
+                viewModelScope.launch { AppDetailPrefetchCache.prefetch(sources, toPrefetch) }
+            }
             if (gen != generation) return@launch
             update(key) {
                 it.copy(

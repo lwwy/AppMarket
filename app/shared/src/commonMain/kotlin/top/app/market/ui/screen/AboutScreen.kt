@@ -58,10 +58,7 @@ import top.app.market.resources.about_project
 import top.app.market.resources.about_title
 import top.app.market.resources.already_latest_version
 import top.app.market.resources.back
-import top.app.market.resources.check_for_updates
-import top.app.market.resources.check_for_updates_summary
 import top.app.market.resources.check_update_failed
-import top.app.market.resources.checking_for_updates
 import top.app.market.resources.ic_launcher
 import top.app.market.viewmodel.AppUpdateEvent
 import top.app.market.viewmodel.AppUpdateViewModel
@@ -177,7 +174,6 @@ private fun AboutContent(
 ) {
     val uiPlatform = koinInject<UiPlatform>()
     val updateViewModel = koinViewModel<AppUpdateViewModel>()
-    val isChecking by updateViewModel.isChecking.collectAsStateWithLifecycle()
     val alreadyLatestMsg = stringResource(Res.string.already_latest_version)
     val checkFailedMsg = stringResource(Res.string.check_update_failed)
 
@@ -368,19 +364,6 @@ private fun AboutContent(
                     )
                     SectionTitle(text = stringResource(Res.string.about_project), topPadding = 0.dp)
                     Card(modifier = cardModifier, colors = cardColors) {
-                        ArrowPreference(
-                            title = stringResource(Res.string.check_for_updates),
-                            summary = if (isChecking) {
-                                stringResource(Res.string.checking_for_updates)
-                            } else {
-                                stringResource(Res.string.check_for_updates_summary)
-                            },
-                            onClick = {
-                                if (!isChecking) {
-                                    updateViewModel.checkForUpdate(misc.VersionInfo.VERSION_NAME, manual = true)
-                                }
-                            },
-                        )
                         ArrowPreference(
                             title = "GitHub",
                             summary = "github.com/HSSkyBoy/AppMarket",

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 interface UpdatePreferencesRepository {
     val initialized: StateFlow<Boolean>
     val showSystemUpdates: StateFlow<Boolean>
+    /** 进入应用时是否自动检查应用更新；默认关闭。 */
+    val autoCheckUpdates: StateFlow<Boolean>
     val removeSearchAds: StateFlow<Boolean>
     val filterQuickGames: StateFlow<Boolean>
     val filterReservationApps: StateFlow<Boolean>
@@ -29,6 +31,7 @@ interface UpdatePreferencesRepository {
     val permanentIgnores: StateFlow<List<IgnoredUpdate>>
     val onceIgnores: StateFlow<List<IgnoredUpdate>>
     suspend fun setShowSystemUpdates(value: Boolean)
+    suspend fun setAutoCheckUpdates(value: Boolean)
     suspend fun setRemoveSearchAds(value: Boolean)
     suspend fun setFilterQuickGames(value: Boolean)
     suspend fun setFilterReservationApps(value: Boolean)

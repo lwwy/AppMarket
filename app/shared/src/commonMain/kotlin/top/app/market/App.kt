@@ -101,6 +101,7 @@ fun App(
     val enablePredictiveBack by themePrefs.enablePredictiveBack.collectAsStateWithLifecycle()
     val pageScale by themePrefs.pageScale.collectAsStateWithLifecycle()
     val stripAppNameSubtitle by updatePrefs.stripAppNameSubtitle.collectAsStateWithLifecycle()
+    val autoCheckUpdates by updatePrefs.autoCheckUpdates.collectAsStateWithLifecycle()
     val pendingUserAction by downloads.pendingUserAction.collectAsStateWithLifecycle(
         minActiveState = Lifecycle.State.RESUMED,
     )
@@ -114,8 +115,10 @@ fun App(
     val appUpdateViewModel = koinViewModel<AppUpdateViewModel>()
     val newRelease by appUpdateViewModel.newRelease.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
-    LaunchedEffect(Unit) {
-        appUpdateViewModel.checkForUpdate(misc.VersionInfo.VERSION_NAME, manual = false)
+    LaunchedEffect(autoCheckUpdates) {
+        if (autoCheckUpdates) {
+            appUpdateViewModel.checkForUpdate(misc.VersionInfo.VERSION_NAME, manual = false)
+        }
     }
     LaunchedEffect(Unit) {
         downloads.deltaFallbacks.collect { fallback ->

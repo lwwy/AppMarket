@@ -222,6 +222,7 @@ private object SilentUiPlatform : UiPlatform {
 private class SearchPreferences : UpdatePreferencesRepository {
     override val initialized = MutableStateFlow(true)
     override val showSystemUpdates = MutableStateFlow(true)
+    override val autoCheckUpdates = MutableStateFlow(false)
     override val removeSearchAds = MutableStateFlow(false)
     override val filterQuickGames = MutableStateFlow(false)
     override val filterReservationApps = MutableStateFlow(false)
@@ -245,6 +246,10 @@ private class SearchPreferences : UpdatePreferencesRepository {
 
     override suspend fun setShowSystemUpdates(value: Boolean) {
         showSystemUpdates.value = value
+    }
+
+    override suspend fun setAutoCheckUpdates(value: Boolean) {
+        autoCheckUpdates.value = value
     }
 
     override suspend fun setRemoveSearchAds(value: Boolean) {

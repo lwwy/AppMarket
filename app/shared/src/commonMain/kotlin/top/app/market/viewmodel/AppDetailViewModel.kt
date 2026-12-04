@@ -16,6 +16,7 @@ import top.app.market.domain.repository.MarketSourceRepository
 import top.app.market.domain.repository.PackageRepository
 import top.app.market.domain.repository.UpdatePreferencesRepository
 import top.app.market.platform.UiPlatform
+import top.app.market.ui.navigation.AppDetailPrefetchCache
 import top.app.market.ui.model.AppActionKind
 import top.app.market.ui.model.actionKind
 import kotlinx.coroutines.CancellationException
@@ -37,6 +38,8 @@ data class AppDetailUiState(
     val detail: AppDetail? = null,
     /** Primary action for [detail]; derived from the app's resolved installed version (no I/O). */
     val actionKind: AppActionKind? = null,
+    /** 当前详情是否为列表页数据构造的占位，真实数据到达后置 false。 */
+    val isPreview: Boolean = false,
 )
 
 class AppDetailViewModel(
@@ -74,26 +77,83 @@ class AppDetailViewModel(
         packageName: String,
         externalQuery: String? = null,
         source: AppSource = AppSource.XIAOMI,
+        preview: MarketAppInfo? = null,
     ) {
         if (loadJob?.isActive == true) return
-        if (_uiState.value.detail != null) return
-        _uiState.update { it.copy(loading = true, errorMessage = "") }
+        if (_uiState.value.detail != null && !_uiState.value.isPreview) return
+        // 首帧秒出按优先级取数据：
+        // 1) 预取缓存（列表页后台已拿到的完整详情，含截图）→ 连预览图都能首帧直出；
+        // 2) 列表页 MarketAppInfo 占位 → 只有标题/图标/基础信息，预览图等网络返回；
+        // 两者都标记 isPreview=true，网络详情到达后静默覆盖，用户几乎无感。
+        val prefetched = AppDetailPrefetchCache.get(packageName)
+        if (_uiState.value.detail == null && prefetched != null) {
+            _uiState.update {
+                it.copy(
+                    loading = false,
+                    errorMessage = "",
+                    detail = prefetched,
+                    actionKind = prefetched.app.actionKind(),
+                    isPreview = true,
+                )
+            }
+        } else if (_uiState.value.detail == null && preview != null) {
+            _uiState.update {
+                it.copy(
+                    loading = false,
+                    errorMessage = "",
+                    detail = preview.asPlaceholderDetail(),
+                    actionKind = preview.actionKind(),
+                    isPreview = true,
+                )
+            }
+        } else {
+            _uiState.update { it.copy(loading = true, errorMessage = "") }
+        }
         loadJob = viewModelScope.launch {
             try {
                 val detail = sources.appDetail(source, appId, packageName, externalQuery).withInstalledState()
                 _uiState.update {
-                    it.copy(loading = false, detail = detail, actionKind = detail.app.actionKind())
+                    it.copy(
+                        loading = false,
+                        detail = detail,
+                        actionKind = detail.app.actionKind(),
+                        isPreview = false,
+                    )
                 }
                 loadOptionalSections(source, detail)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 _uiState.update {
-                    it.copy(loading = false, errorMessage = error.message ?: APP_NOT_LISTED_MESSAGE)
+                    // 占位已在时保留它、静默失败，避免把已显示的内容替换成错误页；
+                    // 无占位才落到错误态。
+                    if (it.isPreview && it.detail != null) {
+                        it.copy(loading = false)
+                    } else {
+                        it.copy(loading = false, errorMessage = error.message ?: APP_NOT_LISTED_MESSAGE)
+                    }
                 }
             }
         }
     }
+
+    /** 把列表页已有的 MarketAppInfo 补成最小可用的占位详情，仅填充已掌握的信息。 */
+    private fun MarketAppInfo.asPlaceholderDetail(): AppDetail = AppDetail(
+        app = this,
+        brief = "",
+        introduction = "",
+        changeLog = changeLog,
+        category = category,
+        ageClassification = "",
+        downloadCount = downloadCount,
+        registrationNum = "",
+        updateTime = 0L,
+        privacyUrl = "",
+        screenshots = emptyList(),
+        comments = emptyList(),
+        sameDeveloperApps = emptyList(),
+        promotions = emptyList(),
+    )
 
     private fun loadOptionalSections(source: AppSource, detail: AppDetail) {
         viewModelScope.launch {

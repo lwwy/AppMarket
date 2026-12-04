@@ -55,6 +55,8 @@
     <string name="available_updates">可更新应用</string>
     <string name="num_updates_pending">%1$d 个应用待更新</string>
     <string name="update_all">全部更新</string>
+    <string name="auto_check_updates">自动检查更新</string>
+    <string name="auto_check_updates_summary">进入应用时自动检查应用更新</string>
     <string name="show_system_apps">显示系统应用</string>
     <string name="show_system_apps_summary">在可更新列表中包含系统应用</string>
     <string name="no_updates">所有应用均为最新</string>

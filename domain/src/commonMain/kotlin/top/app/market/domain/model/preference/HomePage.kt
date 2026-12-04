@@ -3,8 +3,11 @@
 /** The tab opened on launch and returned to by Back. */
 enum class HomePage(val token: String) {
     TODAY("today"),
+    GAMES("games"),
+    APPS("apps"),
     UPDATES("updates"),
-    SEARCH("search");
+    SEARCH("search"),
+    SETTINGS("settings");
 
     companion object {
         /** Resolve from a persisted [token]; unknown/null falls back to [TODAY]. */

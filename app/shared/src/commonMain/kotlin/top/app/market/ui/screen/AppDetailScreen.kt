@@ -1,9 +1,9 @@
 ﻿package top.app.market.ui.screen
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import top.yukonga.miuix.kmp.nav.runtime.NavProgrammaticEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -158,6 +159,7 @@ import top.app.market.ui.component.PageVerticalPadding
 import top.app.market.ui.component.RelatedAppsCard
 import top.app.market.ui.model.AppActionKind
 import top.app.market.ui.model.actionKind
+import top.app.market.ui.navigation.AppDetailPlaceholderCache
 import top.app.market.ui.util.LocalStripAppNameSubtitle
 import top.app.market.ui.util.allowColorSampling
 import top.app.market.ui.util.animatedRect
@@ -171,8 +173,6 @@ import top.app.market.ui.util.topRegionLuminance
 import top.app.market.viewmodel.AppDetailViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.number
@@ -208,13 +208,23 @@ import kotlin.time.Duration.Companion.milliseconds
 private val PREVIEW_ITEM_HEIGHT = 200.dp
 private val PROMOTION_PREVIEW_WIDTH = 256.dp
 private const val PORTRAIT_SCREENSHOT_RATIO = 5f / 9f
-private const val SCREENSHOT_RATIO_TIMEOUT_MS = 5_000L
-private const val SCREENSHOT_RATIO_SAMPLE_PX = 256
-private const val SCREENSHOT_RATIO_CONCURRENCY = 3
 
 private const val SCREENSHOT_VIEWER_ANIM_MS = 400
 private const val SCREENSHOT_CORNER_DP = 16f
 private const val LANDSCAPE_SCREENSHOT_RATIO = 16f / 9f
+
+// 方案 1：预览图从占位色块到真图的淡入时长（数据与转场同款曲线，消除硬切）
+private const val PREVIEW_FADE_MS = 220
+
+// 方案 A：首帧直出——stats / 预览图与头部一起即时挂载，打开即显示，
+// 不再让出转场窗口、不再延迟挂载重内容。卡顿由占位缓存秒出 + 固定尺寸 + 一次性渲染承担。
+// 全屏查看时按需解码当前这张的真实比例：小尺寸采样 + 短超时，解码失败仍用固定比例兜底
+private const val VIEWER_RATIO_SAMPLE_PX = 256
+private const val VIEWER_RATIO_TIMEOUT_MS = 800L
+
+// 预览卡片固定尺寸：首帧布局不依赖截图比例预取或图片解码，竖屏/横屏各一档
+private val PORTRAIT_PREVIEW_WIDTH = PREVIEW_ITEM_HEIGHT * PORTRAIT_SCREENSHOT_RATIO
+private val LANDSCAPE_PREVIEW_WIDTH = PREVIEW_ITEM_HEIGHT * LANDSCAPE_SCREENSHOT_RATIO
 
 private const val PROMOTION_EXPANDED_RATIO = 9f / 16f
 private val PROMOTION_SHEET_MAX_WIDTH = 420.dp
@@ -235,7 +245,9 @@ fun AppDetailScreen(
 ) {
     val uiPlatform = koinInject<UiPlatform>()
     LaunchedEffect(appId, packageName, externalQuery, source) {
-        viewModel.load(appId, packageName, externalQuery, source)
+        // 取走列表页预存的占位数据（一次性，命中与否都清空），首帧先秒出再静默刷新
+        val preview = AppDetailPlaceholderCache.consume(packageName)
+        viewModel.load(appId, packageName, externalQuery, source, preview)
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val downloadStates = viewModel.downloadStates.collectAsStateWithLifecycle()
@@ -308,34 +320,6 @@ fun AppDetailScreen(
         current != null -> DetailPhase.Content
         state.errorMessage.isNotEmpty() -> DetailPhase.Error
         else -> DetailPhase.Loading
-    }
-    // 预取截图真实宽高比；只要比例，故限解码尺寸与并发
-    val platformContext = LocalPlatformContext.current
-    val screenshotRatios = remember(current?.app?.appId) { mutableStateMapOf<String, Float>() }
-    LaunchedEffect(current?.screenshots) {
-        val screenshots = current?.screenshots ?: return@LaunchedEffect
-        val imageLoader = SingletonImageLoader.get(platformContext)
-        val slots = Semaphore(SCREENSHOT_RATIO_CONCURRENCY)
-        for (shot in screenshots) {
-            if (screenshotRatios.containsKey(shot.url)) continue
-            launch {
-                val image = slots.withPermit {
-                    withTimeoutOrNull(SCREENSHOT_RATIO_TIMEOUT_MS.milliseconds) {
-                        imageLoader.execute(
-                            ImageRequest.Builder(platformContext)
-                                .data(shot.url)
-                                .size(SCREENSHOT_RATIO_SAMPLE_PX)
-                                .build()
-                        ).image
-                    }
-                }
-                screenshotRatios[shot.url] = if (image != null && image.width > 0 && image.height > 0) {
-                    image.width.toFloat() / image.height
-                } else {
-                    screenshotAspectRatio(shot.orientation)
-                }
-            }
-        }
     }
 
     var expandedScreenshot by rememberSaveable(appId) { mutableIntStateOf(-1) }
@@ -438,15 +422,16 @@ fun AppDetailScreen(
                     top = innerPadding.calculateTopPadding() + PageVerticalPadding,
                     bottom = innerPadding.calculateBottomPadding() + PageVerticalPadding,
                 )
-                Crossfade(
-                    targetState = phase,
+                // 直接按阶段切换，去掉 Crossfade 的整页淡入淡出：
+                // 数据到达那一刻若同时组合 Loading/Content 两棵子树并做交叉动画，
+                // 会在首帧造成明显顿挫。直接切换可消除这份重复组合开销。
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(MiuixTheme.colorScheme.surface)
                         .then(backdropModifier),
-                    label = "detail",
-                ) { target ->
-                    when (target) {
+                ) {
+                    when (phase) {
                         DetailPhase.Loading -> LoadingBox(Modifier.fillMaxSize())
                         DetailPhase.Error -> Box(
                             modifier = Modifier
@@ -463,8 +448,10 @@ fun AppDetailScreen(
                         }
 
                         DetailPhase.Content -> current?.let { detail ->
+                            // 方案 A 首帧直出：stats / 预览图与头部一起即时挂载，打开即显示
                             AppDetailContent(
                                 current = detail,
+                                isPreview = state.isPreview,
                                 downloadStates = downloadStates,
                                 showComments = showComments,
                                 showSameDeveloper = showSameDeveloper,
@@ -476,7 +463,6 @@ fun AppDetailScreen(
                                 saveImage = saveImage,
                                 onOpenDetail = onOpenDetail,
                                 onOpenHistory = onOpenHistory,
-                                screenshotRatios = screenshotRatios,
                                 hiddenScreenshot = expandedScreenshot,
                                 onExpandScreenshot = { expandedScreenshot = it },
                                 onScreenshotCardPositioned = { url, bounds ->
@@ -496,7 +482,6 @@ fun AppDetailScreen(
             current?.takeIf { expandedScreenshot >= 0 && it.screenshots.isNotEmpty() }?.let { detail ->
                 ScreenshotViewer(
                     screenshots = detail.screenshots,
-                    screenshotRatios = screenshotRatios,
                     cardBounds = screenshotCardBounds,
                     initialPage = expandedScreenshot.coerceIn(0, detail.screenshots.lastIndex),
                     onPageChange = { expandedScreenshot = it },
@@ -520,6 +505,7 @@ private enum class DetailPhase { Loading, Error, Content }
 @Composable
 private fun AppDetailContent(
     current: AppDetail,
+    isPreview: Boolean,
     downloadStates: State<Map<String, DownloadState>>,
     showComments: Boolean,
     showSameDeveloper: Boolean,
@@ -531,7 +517,6 @@ private fun AppDetailContent(
     saveImage: (String, String) -> Unit,
     onOpenDetail: (MarketAppInfo) -> Unit,
     onOpenHistory: (MarketAppInfo) -> Unit,
-    screenshotRatios: Map<String, Float>,
     hiddenScreenshot: Int,
     onExpandScreenshot: (Int) -> Unit,
     onScreenshotCardPositioned: (String, Rect?) -> Unit,
@@ -603,14 +588,16 @@ private fun AppDetailContent(
         }
 
         val showPromotionsSection = showPromotions && current.promotions.isNotEmpty()
-        if (showPromotionsSection || current.videos.isNotEmpty() || current.screenshots.isNotEmpty() || introduction.isNotBlank()) {
+        // 占位态也渲染预览区块（内部用固定高度骨架色块），让网络详情返回时只做原地替换，
+        // 避免 preview item 从无到有插入把下方 appinfo 硬生生往下撑开。
+        if (isPreview || showPromotionsSection || current.videos.isNotEmpty() || current.screenshots.isNotEmpty() || introduction.isNotBlank()) {
             item(key = "preview") {
                 PreviewAndIntroductionSection(
                     current = current,
+                    isPreview = isPreview,
                     showPromotions = showPromotionsSection,
                     promotionsTitle = promotionsTitle,
                     screenshotsTitle = previewTitle,
-                    screenshotRatios = screenshotRatios,
                     hiddenScreenshot = hiddenScreenshot,
                     onExpandScreenshot = onExpandScreenshot,
                     onScreenshotCardPositioned = onScreenshotCardPositioned,
@@ -945,10 +932,10 @@ private fun DetailStatDivider() {
 @Composable
 private fun PreviewAndIntroductionSection(
     current: AppDetail,
+    isPreview: Boolean,
     showPromotions: Boolean,
     promotionsTitle: String,
     screenshotsTitle: String,
-    screenshotRatios: Map<String, Float>,
     hiddenScreenshot: Int,
     onExpandScreenshot: (Int) -> Unit,
     onScreenshotCardPositioned: (String, Rect?) -> Unit,
@@ -988,70 +975,109 @@ private fun PreviewAndIntroductionSection(
             }
         }
 
-        if (current.videos.isNotEmpty() || current.screenshots.isNotEmpty()) {
+        if (isPreview || current.videos.isNotEmpty() || current.screenshots.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallTitle(
                     text = screenshotsTitle,
                     insideMargin = PaddingValues(horizontal = 28.dp, vertical = 0.dp),
                 )
-                val readyPrefix = current.screenshots
-                    .indexOfFirst { !screenshotRatios.containsKey(it.url) }
-                    .let { if (it < 0) current.screenshots.size else it }
                 LazyRow(
                     modifier = Modifier.height(PREVIEW_ITEM_HEIGHT),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
                 ) {
-                    itemsIndexed(
-                        current.videos,
-                        key = { _, video -> video.url },
-                    ) { _, video ->
-                        VideoPreviewCard(
-                            video = video,
-                            hidden = video.url == playingVideoUrl,
-                            onClick = { onPlayVideo(video) },
-                            onPositioned = { bounds -> onVideoCardPositioned(video.url, bounds) },
-                        )
-                    }
-                    itemsIndexed(
-                        current.screenshots.take(readyPrefix),
-                        key = { _, shot -> shot.url }) { index, shot ->
-                        SaveableImageBox(
-                            url = shot.expandedUrl,
-                            fileName = "${current.app.packageName}_screenshot_${index + 1}",
-                            onClick = { onExpandScreenshot(index) },
-                            onSaveImage = onSaveImage,
-                        ) {
-                            // 滚出视口即移除记录，收回动画据此判断目标是否在场
-                            DisposableEffect(shot.url) {
-                                onDispose { onScreenshotCardPositioned(shot.url, null) }
-                            }
-                            Screenshot(
-                                screenshot = shot,
-                                ratio = screenshotRatios.getValue(shot.url),
+                    // 占位态：仅当预取缓存也没有截图时才画固定高度骨架色块（位置/尺寸与真实截图卡一致）。
+                    // 方案二预取命中时 isPreview 仍为 true，但已有真实截图，走下方真实分支首帧带图直出；
+                    // 网络详情到达后同样是原地替换，不插入、不撑开下方内容。
+                    if (isPreview && current.screenshots.isEmpty() && current.videos.isEmpty()) {
+                        items(3) {
+                            Box(
                                 modifier = Modifier
-                                    // positionInRoot 不受父容器裁剪影响；boundsInRoot 会把半可见卡片裁成半张
-                                    .onGloballyPositioned {
-                                        onScreenshotCardPositioned(shot.url, Rect(it.positionInRoot(), it.size.toSize()))
-                                    }
-                                    .graphicsLayer { alpha = if (index == hiddenScreenshot) 0f else 1f }
-                                    .squircleClip(16.dp),
+                                    .size(width = PORTRAIT_PREVIEW_WIDTH, height = PREVIEW_ITEM_HEIGHT)
+                                    .squircleSurface(
+                                        color = MiuixTheme.colorScheme.surfaceContainer,
+                                        cornerRadius = 16.dp,
+                                    ),
                             )
+                        }
+                    } else {
+                        itemsIndexed(
+                            current.videos,
+                            key = { _, video -> video.url },
+                        ) { _, video ->
+                            VideoPreviewCard(
+                                video = video,
+                                hidden = video.url == playingVideoUrl,
+                                onClick = { onPlayVideo(video) },
+                                onPositioned = { bounds -> onVideoCardPositioned(video.url, bounds) },
+                            )
+                        }
+                        itemsIndexed(
+                            current.screenshots,
+                            key = { _, shot -> shot.url }) { index, shot ->
+                            SaveableImageBox(
+                                url = shot.expandedUrl,
+                                fileName = "${current.app.packageName}_screenshot_${index + 1}",
+                                onClick = { onExpandScreenshot(index) },
+                                onSaveImage = onSaveImage,
+                            ) {
+                                // 滚出视口即移除记录，收回动画据此判断目标是否在场
+                                DisposableEffect(shot.url) {
+                                    onDispose { onScreenshotCardPositioned(shot.url, null) }
+                                }
+                                Screenshot(
+                                    screenshot = shot,
+                                    modifier = Modifier
+                                        // positionInRoot 不受父容器裁剪影响；boundsInRoot 会把半可见卡片裁成半张
+                                        .onGloballyPositioned {
+                                            onScreenshotCardPositioned(shot.url, Rect(it.positionInRoot(), it.size.toSize()))
+                                        }
+                                        .graphicsLayer { alpha = if (index == hiddenScreenshot) 0f else 1f }
+                                        .squircleClip(16.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        if (introduction.isNotBlank()) {
+        if (isPreview || introduction.isNotBlank()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallTitle(
                     text = stringResource(Res.string.introduction),
                     insideMargin = PaddingValues(horizontal = 28.dp, vertical = 0.dp),
                 )
-                IntroductionSummary(
-                    text = introduction,
-                )
+                if (isPreview && introduction.isBlank()) {
+                    // 固定高度占位（约 3 行正文），与真实简介折叠态高度接近，避免插入撑开
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .squircleSurface(
+                                color = MiuixTheme.colorScheme.surfaceContainer,
+                                cornerRadius = 16.dp,
+                            )
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        repeat(3) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(if (it == 2) 0.6f else 1f)
+                                    .height(14.dp)
+                                    .squircleSurface(
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.15f),
+                                        cornerRadius = 7.dp,
+                                    ),
+                            )
+                        }
+                    }
+                } else {
+                    IntroductionSummary(
+                        text = introduction,
+                    )
+                }
             }
         }
     }
@@ -1663,24 +1689,43 @@ private fun SaveableImageBox(
 @Composable
 private fun Screenshot(
     screenshot: AppScreenshot,
-    ratio: Float,
     modifier: Modifier = Modifier,
 ) {
-    AppAsyncImage(
-        url = screenshot.url,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-            .height(PREVIEW_ITEM_HEIGHT)
-            .aspectRatio(ratio),
-    )
+    // 固定宽高替代按图片比例动态 aspectRatio：首帧布局即确定，截图异步加载不再引起尺寸跳变与重组抖动
+    val width = if (screenshot.orientation == ScreenshotOrientation.LANDSCAPE)
+        LANDSCAPE_PREVIEW_WIDTH else PORTRAIT_PREVIEW_WIDTH
+    // 方案 1：图片解码完成后 alpha 淡入覆盖底层色块，消除「占位色块 → 真图」硬切。
+    // 底层色块与 isPreview 占位分支同款（surfaceContainer + 16dp），切换时视觉连续。
+    var imageReady by remember(screenshot.url) { mutableStateOf(false) }
+    val fadeAlpha = remember(screenshot.url) { Animatable(0f) }
+    LaunchedEffect(imageReady, screenshot.url) {
+        if (imageReady) fadeAlpha.animateTo(1f, tween(PREVIEW_FADE_MS, easing = NavProgrammaticEasing))
+    }
+    Box(modifier = modifier.size(width, PREVIEW_ITEM_HEIGHT)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .squircleSurface(
+                    color = MiuixTheme.colorScheme.surfaceContainer,
+                    cornerRadius = 16.dp,
+                ),
+        )
+        AppAsyncImage(
+            url = screenshot.url,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = fadeAlpha.value },
+            onLoaded = { imageReady = true },
+        )
+    }
 }
 
 // 全屏截图查看层：变换阶段绘制独立图层，浏览阶段是纯 Pager，二者在进度端点处像素对齐无缝切换
 @Composable
 private fun ScreenshotViewer(
     screenshots: List<AppScreenshot>,
-    screenshotRatios: Map<String, Float>,
     cardBounds: Map<String, Rect>,
     initialPage: Int,
     onPageChange: (Int) -> Unit,
@@ -1688,8 +1733,32 @@ private fun ScreenshotViewer(
 ) {
     val pagerState = rememberPagerState(initialPage = initialPage) { screenshots.size }
     val currentOnPageChange by rememberUpdatedState(onPageChange)
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }.collect { currentOnPageChange(it) }
+
+    // 只对实际查看的截图按需解码真实宽高比（小图采样 + 短超时），动画层与 Pager 层共用，
+    // 保证进度 1 端点两侧几何完全一致，不再出现「展开后再缩放一下」的跳变。
+    val platformContext = LocalPlatformContext.current
+    val viewerRatios = remember { mutableStateMapOf<String, Float>() }
+    val ratioInFlight = remember { mutableSetOf<String>() }
+    fun ratioOf(shot: AppScreenshot): Float =
+        viewerRatios[shot.url] ?: screenshotAspectRatio(shot.orientation)
+    suspend fun ensureRatio(shot: AppScreenshot) {
+        if (viewerRatios.containsKey(shot.url) || !ratioInFlight.add(shot.url)) return
+        try {
+            val image = withTimeoutOrNull(VIEWER_RATIO_TIMEOUT_MS.milliseconds) {
+                SingletonImageLoader.get(platformContext).execute(
+                    ImageRequest.Builder(platformContext)
+                        .data(shot.url)
+                        .size(VIEWER_RATIO_SAMPLE_PX)
+                        .build()
+                ).image
+            }
+            viewerRatios[shot.url] = if (image != null && image.width > 0 && image.height > 0)
+                image.width.toFloat() / image.height
+            else
+                screenshotAspectRatio(shot.orientation)
+        } finally {
+            ratioInFlight.remove(shot.url)
+        }
     }
 
     // 0 = 卡片位置，1 = 全屏
@@ -1697,8 +1766,17 @@ private fun ScreenshotViewer(
     var browsing by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        // 先把初始页的真实比例解码好再动画：否则比例在动画中途写入会让 fitRect 突变、动画跳一下
+        screenshots.getOrNull(initialPage)?.let { ensureRatio(it) }
         progress.animateTo(1f, tween(SCREENSHOT_VIEWER_ANIM_MS))
         browsing = true
+    }
+    // 翻页时上报页码，并按需解码新当前页比例（初始页已在动画 effect 中解码）
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            currentOnPageChange(page)
+            if (page != initialPage) screenshots.getOrNull(page)?.let { ensureRatio(it) }
+        }
     }
     val animationScope = rememberCoroutineScope()
     val dismiss: () -> Unit = {
@@ -1748,16 +1826,14 @@ private fun ScreenshotViewer(
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     placeholderMemoryCacheUrl = shot.url,
-                    modifier = Modifier.aspectRatio(
-                        screenshotRatios[shot.url] ?: screenshotAspectRatio(shot.orientation)
-                    ),
+                    modifier = Modifier.aspectRatio(ratioOf(shot)),
                 )
             }
         }
 
         if (!browsing) {
             val shot = screenshots[pagerState.currentPage]
-            val ratio = screenshotRatios[shot.url] ?: screenshotAspectRatio(shot.orientation)
+            val ratio = ratioOf(shot)
             val containerWidth = constraints.maxWidth.toFloat()
             val containerHeight = constraints.maxHeight.toFloat()
             val fitWidth = minOf(containerWidth, containerHeight * ratio)

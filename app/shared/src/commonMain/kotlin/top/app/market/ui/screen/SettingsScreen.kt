@@ -79,6 +79,10 @@ import top.app.market.resources.language_zh_hk
 import top.app.market.resources.language_zh_tw
 import top.app.market.resources.manual_update
 import top.app.market.resources.manual_update_summary
+import top.app.market.resources.auto_check_updates
+import top.app.market.resources.auto_check_updates_summary
+import top.app.market.resources.nav_apps
+import top.app.market.resources.nav_games
 import top.app.market.resources.nav_search
 import top.app.market.resources.nav_settings
 import top.app.market.resources.nav_today
@@ -205,6 +209,7 @@ fun SettingsTab(
     val appLanguage by themePreferences.appLanguage.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
     val updatesState by updatesViewModel.uiState.collectAsStateWithLifecycle()
+    val autoCheckUpdates by updatesViewModel.autoCheckUpdates.collectAsStateWithLifecycle()
     val installerState by installerSettingsViewModel.uiState.collectAsStateWithLifecycle()
     val homePage by updatesViewModel.homePage.collectAsStateWithLifecycle()
     val searchSources by updatesViewModel.searchSources.collectAsStateWithLifecycle()
@@ -244,6 +249,7 @@ fun SettingsTab(
         enabledTabs = enabledTabs,
         updatesViewModel = updatesViewModel,
         updatesState = updatesState,
+        autoCheckUpdates = autoCheckUpdates,
         installerSettingsViewModel = installerSettingsViewModel,
         themePreferences = themePreferences,
         coroutineScope = coroutineScope,
@@ -394,6 +400,12 @@ fun SettingsTab(
                     item {
                         Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                             SwitchPreference(
+                                title = stringResource(Res.string.auto_check_updates),
+                                summary = stringResource(Res.string.auto_check_updates_summary),
+                                checked = autoCheckUpdates,
+                                onCheckedChange = updatesViewModel::setAutoCheckUpdates,
+                            )
+                            SwitchPreference(
                                 title = stringResource(Res.string.show_system_apps),
                                 summary = stringResource(Res.string.show_system_apps_summary),
                                 checked = updatesState.showSystemUpdates,
@@ -540,13 +552,16 @@ fun SettingsTab(
                 }
                 item { SectionTitle(text = stringResource(Res.string.general)) }
                 item {
-                    // 桌面端无「更新」页，且根据用户启用的分頁相應剔除
+                    // 桌面端无「更新」页；其余按导航栏启用的分页同步剔除，设置页始终可选
                     val homePageOptions = remember(appManagementSupported, enabledTabs) {
                         buildList {
                             if ("today" in enabledTabs) add(HomePage.TODAY)
+                            if ("games" in enabledTabs) add(HomePage.GAMES)
+                            if ("apps" in enabledTabs) add(HomePage.APPS)
                             if (appManagementSupported && "updates" in enabledTabs) add(HomePage.UPDATES)
                             if ("search" in enabledTabs) add(HomePage.SEARCH)
-                        }.ifEmpty { listOf(HomePage.TODAY) }
+                            add(HomePage.SETTINGS)
+                        }.ifEmpty { listOf(HomePage.SETTINGS) }
                     }
                     val languageOptions = remember {
                         listOf(
@@ -614,8 +629,11 @@ fun SettingsTab(
 private val HomePage.labelRes
     get() = when (this) {
         HomePage.TODAY -> Res.string.nav_today
+        HomePage.GAMES -> Res.string.nav_games
+        HomePage.APPS -> Res.string.nav_apps
         HomePage.UPDATES -> Res.string.nav_updates
         HomePage.SEARCH -> Res.string.nav_search
+        HomePage.SETTINGS -> Res.string.nav_settings
     }
 
 private data class LanguageOption(
@@ -690,6 +708,7 @@ private fun settingsSearchEntries(
     enabledTabs: Set<String>,
     updatesViewModel: UpdatesViewModel,
     updatesState: UpdatesUiState,
+    autoCheckUpdates: Boolean,
     installerSettingsViewModel: InstallerSettingsViewModel,
     installerState: InstallerSettingsUiState,
     themePreferences: ThemePreferencesRepository,
@@ -733,9 +752,12 @@ private fun settingsSearchEntries(
     val searchCapabilities = selectedSource.capabilities
     val homePageOptions = buildList {
         if ("today" in enabledTabs) add(HomePage.TODAY)
+        if ("games" in enabledTabs) add(HomePage.GAMES)
+        if ("apps" in enabledTabs) add(HomePage.APPS)
         if (appManagementSupported && "updates" in enabledTabs) add(HomePage.UPDATES)
         if ("search" in enabledTabs) add(HomePage.SEARCH)
-    }.ifEmpty { listOf(HomePage.TODAY) }
+        add(HomePage.SETTINGS)
+    }.ifEmpty { listOf(HomePage.SETTINGS) }
     val languageOptions = listOf(
         LanguageOption(null, Res.string.language_system),
         LanguageOption("zh-TW", Res.string.language_zh_tw),
@@ -816,6 +838,14 @@ private fun settingsSearchEntries(
             )
         }
         if (appManagementSupported) {
+            add(
+                switchEntry(
+                    title = stringResource(Res.string.auto_check_updates),
+                    summary = stringResource(Res.string.auto_check_updates_summary),
+                    checked = autoCheckUpdates,
+                    scope = coroutineScope,
+                ) { updatesViewModel.setAutoCheckUpdates(it) }
+            )
             add(
                 switchEntry(
                     title = stringResource(Res.string.show_system_apps),

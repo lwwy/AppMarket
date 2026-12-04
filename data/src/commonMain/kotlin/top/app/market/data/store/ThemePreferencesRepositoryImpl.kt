@@ -184,7 +184,7 @@ internal class ThemePreferencesRepositoryImpl(
         preferences.put(ThemePreferenceKeys.AmoledDark, value)
 
     private companion object {
-        val DEFAULT_TABS = setOf("today", "games", "apps", "updates", "search")
+        val DEFAULT_TABS = setOf("today", "games", "apps", "search")
 
         fun parseTabs(raw: String?): Set<String> {
             if (raw.isNullOrBlank()) return DEFAULT_TABS

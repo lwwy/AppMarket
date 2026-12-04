@@ -44,7 +44,29 @@ import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
 import top.yukonga.miuix.kmp.nav.core.rememberNavBackStack
 import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
+import top.yukonga.miuix.kmp.nav.transition.NavMotion
+import top.yukonga.miuix.kmp.nav.transition.NavSettleSpec
 import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
+import top.yukonga.miuix.kmp.nav.transition.NavTransitions
+import top.yukonga.miuix.kmp.nav.runtime.NavProgrammaticEasing
+
+/**
+ * 详情页专用转场：几何与 NavTransitions.MiuixDefault 一致（进入页全宽滑入、被覆盖页
+ * 1/4 视差 + 轻微淡出），观感不变。程序化 push/pop 恢复 miuix 原生弹簧阶跃曲线
+ * [NavProgrammaticEasing]（前段快、尾段柔和收敛，避免线性生硬感），时长取 350ms
+ * 折中——比默认 500ms 略短以压缩首帧重内容与转场的重叠窗口，又保留优雅的非线性质感。
+ * 手势 commit/cancel 仍沿用默认弹性曲线。
+ */
+private val FastDetailTransition = NavTransitions.MiuixDefault.run {
+    object : top.yukonga.miuix.kmp.nav.transition.NavTransition by this {
+        override val motion: NavMotion = NavMotion(
+            programmatic = NavSettleSpec.Tween(
+                durationMillis = 350,
+                easing = NavProgrammaticEasing,
+            ),
+        )
+    }
+}
 
 @Composable
 fun AppNavigation(
@@ -116,7 +138,10 @@ fun AppNavigation(
                     onPendingSearchConsumed = { pendingSearchKeyword = null },
                 )
             }
-            entry<Route.AppDetail>(swipeDismiss = swipeBackDirection) { route ->
+            entry<Route.AppDetail>(
+                transition = FastDetailTransition,
+                swipeDismiss = swipeBackDirection,
+            ) { route ->
                 val vm = koinViewModel<AppDetailViewModel>()
                 AppDetailScreen(
                     viewModel = vm,
@@ -125,6 +150,7 @@ fun AppNavigation(
                     externalQuery = route.externalQuery,
                     source = route.source,
                     onOpenDetail = {
+                        AppDetailPlaceholderCache.remember(it)
                         navigator.push(
                             Route.AppDetail(
                                 it.appId,
@@ -161,6 +187,7 @@ fun AppNavigation(
                     rId = route.rId,
                     viewModel = todayViewModel,
                     onOpenApp = {
+                        AppDetailPlaceholderCache.remember(it)
                         navigator.push(
                             Route.AppDetail(
                                 it.appId,
@@ -193,6 +220,7 @@ fun AppNavigation(
                 ManualUpdateScreen(
                     viewModel = vm,
                     onOpenDetail = {
+                        AppDetailPlaceholderCache.remember(it)
                         navigator.push(
                             Route.AppDetail(
                                 it.appId,
