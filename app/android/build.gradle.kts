@@ -42,7 +42,13 @@ android {
 
         ndk {
             //noinspection ChromeOsAbiSupport
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            // CI 可通过 ANDROID_ABI_FILTER 只打单一 ABI（如 arm64-v8a）；默认仍覆盖 arm64 与 arm32。
+            val requestedAbi = System.getenv("ANDROID_ABI_FILTER")?.trim()
+            abiFilters += if (!requestedAbi.isNullOrEmpty()) {
+                listOf(requestedAbi)
+            } else {
+                listOf("arm64-v8a", "armeabi-v7a")
+            }
         }
     }
 

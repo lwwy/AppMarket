@@ -1,0 +1,84 @@
+name: 构建 Android Release (arm64-v8a)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Release arm64-v8a
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 配置正式签名（可选）
+        shell: bash
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY }}
+          KEYSTORE_SECRET_PASS: ${{ secrets.KEY_PASSWORD }}
+          ALIAS_SECRET: ${{ secrets.ALIAS }}
+        run: |
+          if [ -n "$SIGNING_KEY_B64" ]; then
+            printf '%s' "$SIGNING_KEY_B64" | base64 -d > keystore.jks
+            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/keystore.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=$KEYSTORE_SECRET_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$ALIAS_SECRET" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEYSTORE_SECRET_PASS" >> "$GITHUB_ENV"
+            echo "SIGN_MODE=official" >> "$GITHUB_ENV"
+          else
+            echo "SIGN_MODE=debug" >> "$GITHUB_ENV"
+            echo "::warning::未检测到 SIGNING_KEY Secret，将使用 debug 签名（可正常安装）。如需正式签名，请在仓库 Settings → Secrets and variables → Actions 添加 SIGNING_KEY / KEY_PASSWORD / ALIAS。"
+          fi
+
+      - name: 构建 Release APK（仅 arm64-v8a）
+        shell: bash
+        env:
+          ANDROID_ABI_FILTER: arm64-v8a
+        run: |
+          ./gradlew :app:android:assembleRelease --no-daemon
+          APK=$(find app/android/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
+          if [ -z "$APK" ]; then
+            echo "::error::未找到 Release APK"
+            exit 1
+          fi
+          echo "APK_FILE=$APK" >> "$GITHUB_ENV"
+          echo "APK_NAME=$(basename "$APK")" >> "$GITHUB_ENV"
+
+      - name: 校验与摘要
+        shell: bash
+        run: |
+          echo "### Android Release 构建结果" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 项目 | 值 |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 文件 | \`$APK_NAME\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 签名 | $SIGN_MODE |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| SHA256 | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |" >> "$GITHUB_STEP_SUMMARY"
+          ABIS=$(unzip -Z1 "$APK_FILE" | grep '^lib/' | cut -d/ -f2 | sort -u)
+          echo "| ABI | $(echo "$ABIS" | tr '\n' ' ') |" >> "$GITHUB_STEP_SUMMARY"
+          BAD=$(echo "$ABIS" | grep -v '^arm64-v8a$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::APK 中出现了非 arm64-v8a 的 ABI: $BAD"
+            exit 1
+          fi
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppMarket-arm64-v8a-release
+          path: ${{ env.APK_FILE }}
+          if-no-files-found: error
